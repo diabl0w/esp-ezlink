@@ -1,0 +1,311 @@
+diff --git a/components/bt/host/bluedroid/api/include/api/esp_spp_api.h b/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
+index f8a9c52..690060f 100644
+--- a/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
++++ b/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
+@@ -120,6 +120,8 @@ typedef enum {
+     ESP_SPP_SRV_STOP_EVT                = 35,               /*!< When SPP server stopped, the event comes */
+     ESP_SPP_VFS_REGISTER_EVT            = 36,               /*!< When SPP VFS register, the event comes */
+     ESP_SPP_VFS_UNREGISTER_EVT          = 37,               /*!< When SPP VFS unregister, the event comes */
++    ESP_SPP_MODEM_STATUS_EVT            = 38,               /*!< When the peer's modem lines (DTR/RTS/DCD) change, only for ESP_SPP_MODE_CB */
++    ESP_SPP_PORT_NEG_EVT                = 39,               /*!< When the peer negotiates port params (RPN: baud/format), only for ESP_SPP_MODE_CB */
+ } esp_spp_cb_event_t;
+ 
+ /**
+@@ -259,6 +261,32 @@ typedef union {
+     struct spp_vfs_unregister_evt_param {
+         esp_spp_status_t    status;         /*!< status */
+     } vfs_unregister;                       /*!< SPP callback param of ESP_SPP_VFS_UNREGISTER_EVT */
++
++    /**
++     * @brief ESP_SPP_MODEM_STATUS_EVT
++     */
++    struct spp_modem_status_evt_param {
++        esp_spp_status_t    status;         /*!< status */
++        uint32_t            handle;         /*!< The connection handle */
++        uint8_t             signal;         /*!< Raw control-signal bits: 0x01=DTR/DSR, 0x02=RTS/CTS, 0x08=DCD */
++        bool                dtr;            /*!< Peer DTR/DSR asserted */
++        bool                rts;            /*!< Peer RTS/CTS asserted */
++        bool                dcd;            /*!< Peer DCD asserted */
++    } modem_status;                         /*!< SPP callback param of ESP_SPP_MODEM_STATUS_EVT */
++
++    /**
++     * @brief ESP_SPP_PORT_NEG_EVT
++     */
++    struct spp_port_neg_evt_param {
++        esp_spp_status_t    status;         /*!< status */
++        uint32_t            handle;         /*!< The connection handle */
++        uint8_t             baud_rate;      /*!< Coded baud index (0=2400,3=9600,7=115200,8=230400,...) */
++        uint8_t             byte_size;      /*!< data bits (5-8) */
++        uint8_t             stop_bits;      /*!< stop bits */
++        uint8_t             parity;         /*!< parity enabled (0=none) */
++        uint8_t             parity_type;    /*!< parity type: 0=odd 1=even 2=mark 3=space */
++        uint16_t            param_mask;     /*!< fields changed this RPN: RFCOMM_RPN_PM_* bits */
++    } port_neg;                             /*!< SPP callback param of ESP_SPP_PORT_NEG_EVT */
+ } esp_spp_cb_param_t;                       /*!< SPP callback parameter union type */
+ 
+ /**
+diff --git a/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h b/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
+index 20c533a..8661e28 100644
+--- a/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
++++ b/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
+@@ -162,9 +162,11 @@ typedef UINT8 tBTA_JV_CONN_STATE;
+ #define BTA_JV_RFCOMM_READ_EVT      32 /* the result for BTA_JvRfcommRead */
+ #define BTA_JV_RFCOMM_WRITE_EVT     33 /* the result for BTA_JvRfcommWrite*/
+ #define BTA_JV_RFCOMM_SRV_OPEN_EVT  34 /* open status of Server RFCOMM connection */
++#define BTA_JV_RFCOMM_MODEM_STATUS_EVT 36 /* RFCOMM modem-status (DTR/RTS/DCD) changed */
++#define BTA_JV_RFCOMM_PORT_NEG_EVT     37 /* RFCOMM peer negotiated port params (RPN: baud/format) */
+ #endif /* BTA_JV_RFCOMM_INCLUDED */
+ #define BTA_JV_FREE_SCN_EVT         35 /* FREE an SCN */
+-#define BTA_JV_MAX_EVT              36 /* max number of JV events */
++#define BTA_JV_MAX_EVT              38 /* max number of JV events */
+ 
+ typedef UINT16 tBTA_JV_EVT;
+ 
+@@ -334,6 +336,25 @@ typedef struct {
+     BOOLEAN         cong;       /* TRUE, congested. FALSE, uncongested */
+ } tBTA_JV_RFCOMM_CONG;
+ 
++/* data associated with BTA_JV_RFCOMM_MODEM_STATUS_EVT */
++typedef struct {
++    tBTA_JV_STATUS  status;     /* Whether the operation succeeded or failed. */
++    UINT32          handle;     /* The connection handle */
++    UINT8           signal;     /* Control-signal bits: PORT_DTRDSR_ON/CTSRTS_ON/DCD_ON */
++} tBTA_JV_RFCOMM_MODEM_STATUS;
++
++/* data associated with BTA_JV_RFCOMM_PORT_NEG_EVT */
++typedef struct {
++    tBTA_JV_STATUS  status;     /* Whether the operation succeeded or failed. */
++    UINT32          handle;     /* The connection handle */
++    UINT8           baud_rate;  /* CODED baud index (PORT_BAUD_RATE_*) */
++    UINT8           byte_size;  /* data bits */
++    UINT8           stop_bits;  /* stop bits */
++    UINT8           parity;     /* parity enabled */
++    UINT8           parity_type;/* parity type */
++    UINT16          param_mask; /* fields negotiated this RPN (RFCOMM_RPN_PM_*) */
++} tBTA_JV_RFCOMM_PORT_NEG;
++
+ /* data associated with BTA_JV_RFCOMM_READ_EVT */
+ typedef struct {
+     tBTA_JV_STATUS  status;     /* Whether the operation succeeded or failed. */
+@@ -421,6 +442,8 @@ typedef union {
+     tBTA_JV_RFCOMM_CONG     rfc_cong;       /* BTA_JV_RFCOMM_CONG_EVT */
+     tBTA_JV_RFCOMM_READ     rfc_read;       /* BTA_JV_RFCOMM_READ_EVT */
+     tBTA_JV_RFCOMM_WRITE    rfc_write;      /* BTA_JV_RFCOMM_WRITE_EVT */
++    tBTA_JV_RFCOMM_MODEM_STATUS rfc_modem_status; /* BTA_JV_RFCOMM_MODEM_STATUS_EVT */
++    tBTA_JV_RFCOMM_PORT_NEG rfc_port_neg;         /* BTA_JV_RFCOMM_PORT_NEG_EVT */
+ #endif /* BTA_JV_RFCOMM_INCLUDED */
+     tBTA_JV_DATA_IND        data_ind;       /* BTA_JV_L2CAP_DATA_IND_EVT
+                                                BTA_JV_RFCOMM_DATA_IND_EVT */
+diff --git a/components/bt/host/bluedroid/bta/jv/bta_jv_act.c b/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
+index 492c220..d97b86d 100644
+--- a/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
++++ b/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
+@@ -1800,6 +1800,31 @@ static void bta_jv_port_event_cl_cback(UINT32 code, UINT16 port_handle)
+         p_cb->p_cback(BTA_JV_RFCOMM_CONG_EVT, &evt_data, p_pcb->user_data);
+     }
+ 
++    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD)) {
++        UINT8 signal = 0;
++        PORT_GetModemStatus(port_handle, &signal);
++        evt_data.rfc_modem_status.handle = p_pcb->handle;
++        evt_data.rfc_modem_status.status = BTA_JV_SUCCESS;
++        evt_data.rfc_modem_status.signal = signal;
++        p_cb->p_cback(BTA_JV_RFCOMM_MODEM_STATUS_EVT, &evt_data, p_pcb->user_data);
++    }
++
++    if (code & PORT_EV_PORT_PAR_CHG) {
++        tPORT_STATE st;
++        if (PORT_GetPeerState(port_handle, &st) == PORT_SUCCESS) {
++            evt_data.rfc_port_neg.handle    = p_pcb->handle;
++            evt_data.rfc_port_neg.status    = BTA_JV_SUCCESS;
++            evt_data.rfc_port_neg.baud_rate = st.baud_rate;
++            evt_data.rfc_port_neg.byte_size = st.byte_size;
++            evt_data.rfc_port_neg.stop_bits = st.stop_bits;
++            evt_data.rfc_port_neg.parity    = st.parity;
++            evt_data.rfc_port_neg.parity_type = st.parity_type;
++            extern UINT16 rfc_peer_neg_mask;
++            evt_data.rfc_port_neg.param_mask  = rfc_peer_neg_mask;
++            p_cb->p_cback(BTA_JV_RFCOMM_PORT_NEG_EVT, &evt_data, p_pcb->user_data);
++        }
++    }
++
+     if (code & PORT_EV_TXEMPTY) {
+         bta_jv_pm_conn_idle(p_pcb->p_pm_cb);
+     }
+@@ -2135,6 +2160,31 @@ static void bta_jv_port_event_sr_cback(UINT32 code, UINT16 port_handle)
+         p_cb->p_cback(BTA_JV_RFCOMM_CONG_EVT, &evt_data, user_data);
+     }
+ 
++    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD)) {
++        UINT8 signal = 0;
++        PORT_GetModemStatus(port_handle, &signal);
++        evt_data.rfc_modem_status.handle = p_pcb->handle;
++        evt_data.rfc_modem_status.status = BTA_JV_SUCCESS;
++        evt_data.rfc_modem_status.signal = signal;
++        p_cb->p_cback(BTA_JV_RFCOMM_MODEM_STATUS_EVT, &evt_data, user_data);
++    }
++
++    if (code & PORT_EV_PORT_PAR_CHG) {
++        tPORT_STATE st;
++        if (PORT_GetPeerState(port_handle, &st) == PORT_SUCCESS) {
++            evt_data.rfc_port_neg.handle    = p_pcb->handle;
++            evt_data.rfc_port_neg.status    = BTA_JV_SUCCESS;
++            evt_data.rfc_port_neg.baud_rate = st.baud_rate;
++            evt_data.rfc_port_neg.byte_size = st.byte_size;
++            evt_data.rfc_port_neg.stop_bits = st.stop_bits;
++            evt_data.rfc_port_neg.parity    = st.parity;
++            evt_data.rfc_port_neg.parity_type = st.parity_type;
++            extern UINT16 rfc_peer_neg_mask;
++            evt_data.rfc_port_neg.param_mask  = rfc_peer_neg_mask;
++            p_cb->p_cback(BTA_JV_RFCOMM_PORT_NEG_EVT, &evt_data, user_data);
++        }
++    }
++
+     if (code & PORT_EV_TXEMPTY) {
+         bta_jv_pm_conn_idle(p_pcb->p_pm_cb);
+     }
+diff --git a/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h b/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
+index d6cd785..5f38696 100644
+--- a/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
++++ b/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
+@@ -79,7 +79,7 @@ enum {
+ };
+ 
+ #ifndef BTA_JV_RFC_EV_MASK
+-#define BTA_JV_RFC_EV_MASK (PORT_EV_RXCHAR | PORT_EV_TXEMPTY | PORT_EV_FC | PORT_EV_FCS)
++#define BTA_JV_RFC_EV_MASK (PORT_EV_RXCHAR | PORT_EV_TXEMPTY | PORT_EV_FC | PORT_EV_FCS | PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD | PORT_EV_PORT_PAR_CHG)
+ #endif
+ 
+ /* data type for BTA_JV_API_ENABLE_EVT */
+diff --git a/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c b/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
+index 3426688..8656010 100644
+--- a/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
++++ b/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
+@@ -1288,6 +1288,30 @@ void btc_spp_cb_handler(btc_msg_t *msg)
+             osi_mutex_unlock(&spp_local_param.spp_slot_mutex);
+         }
+         break;
++    case BTA_JV_RFCOMM_MODEM_STATUS_EVT:
++        if (spp_local_param.spp_mode == ESP_SPP_MODE_CB) {
++            param.modem_status.status = p_data->rfc_modem_status.status;
++            param.modem_status.handle = p_data->rfc_modem_status.handle;
++            param.modem_status.signal = p_data->rfc_modem_status.signal;
++            param.modem_status.dtr = (p_data->rfc_modem_status.signal & PORT_DTRDSR_ON) ? true : false;
++            param.modem_status.rts = (p_data->rfc_modem_status.signal & PORT_CTSRTS_ON) ? true : false;
++            param.modem_status.dcd = (p_data->rfc_modem_status.signal & PORT_DCD_ON) ? true : false;
++            btc_spp_cb_to_app(ESP_SPP_MODEM_STATUS_EVT, &param);
++        }
++        break;
++    case BTA_JV_RFCOMM_PORT_NEG_EVT:
++        if (spp_local_param.spp_mode == ESP_SPP_MODE_CB) {
++            param.port_neg.status    = p_data->rfc_port_neg.status;
++            param.port_neg.handle    = p_data->rfc_port_neg.handle;
++            param.port_neg.baud_rate = p_data->rfc_port_neg.baud_rate;
++            param.port_neg.byte_size = p_data->rfc_port_neg.byte_size;
++            param.port_neg.stop_bits = p_data->rfc_port_neg.stop_bits;
++            param.port_neg.parity    = p_data->rfc_port_neg.parity;
++            param.port_neg.parity_type = p_data->rfc_port_neg.parity_type;
++            param.port_neg.param_mask  = p_data->rfc_port_neg.param_mask;
++            btc_spp_cb_to_app(ESP_SPP_PORT_NEG_EVT, &param);
++        }
++        break;
+     case BTA_JV_RFCOMM_DATA_IND_EVT:
+         do {
+             BT_HDR *p_buf;
+diff --git a/components/bt/host/bluedroid/stack/include/stack/port_api.h b/components/bt/host/bluedroid/stack/include/stack/port_api.h
+index 599cfaa..1d0f655 100644
+--- a/components/bt/host/bluedroid/stack/include/stack/port_api.h
++++ b/components/bt/host/bluedroid/stack/include/stack/port_api.h
+@@ -147,6 +147,7 @@ typedef struct {
+ /* or disconnected */
+ #define PORT_EV_FC      0x00010000   /* data flow enabled flag changed by remote */
+ #define PORT_EV_FCS     0x00020000   /* data flow enable status true = enabled */
++#define PORT_EV_PORT_PAR_CHG 0x00040000 /* peer negotiated port params via RPN (baud/format) */
+ 
+ /*
+ ** To register for events application should provide bitmask with
+@@ -388,6 +389,7 @@ extern int PORT_GetRxQueueCnt (UINT16 handle, UINT16 *p_rx_queue_count);
+ **
+ *******************************************************************************/
+ extern int PORT_GetState (UINT16 handle, tPORT_STATE *p_settings);
++extern int PORT_GetPeerState (UINT16 handle, tPORT_STATE *p_settings);
+ 
+ 
+ /*******************************************************************************
+diff --git a/components/bt/host/bluedroid/stack/rfcomm/port_api.c b/components/bt/host/bluedroid/stack/rfcomm/port_api.c
+index a6b5920..49b28ec 100644
+--- a/components/bt/host/bluedroid/stack/rfcomm/port_api.c
++++ b/components/bt/host/bluedroid/stack/rfcomm/port_api.c
+@@ -672,6 +672,27 @@ int PORT_GetState (UINT16 handle, tPORT_STATE *p_settings)
+     return (PORT_SUCCESS);
+ }
+ 
++/*******************************************************************************
++** Function         PORT_GetPeerState
++** Description      Like PORT_GetState, but returns the PEER's negotiated port
++**                  parameters (updated by an incoming RPN), not our local user
++**                  pars. This is where a host-requested baud actually lands.
++*******************************************************************************/
++int PORT_GetPeerState (UINT16 handle, tPORT_STATE *p_settings)
++{
++    tPORT      *p_port;
++
++    if ((handle == 0) || (handle > MAX_RFC_PORTS)) {
++        return (PORT_BAD_HANDLE);
++    }
++    p_port = &rfc_cb.port.port[handle - 1];
++    if (!p_port->in_use || (p_port->state == PORT_STATE_CLOSED)) {
++        return (PORT_NOT_OPENED);
++    }
++    *p_settings = p_port->peer_port_pars;
++    return (PORT_SUCCESS);
++}
++
+ 
+ /*******************************************************************************
+ **
+diff --git a/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c b/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
+index c925ed9..3fc4551 100644
+--- a/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
++++ b/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
+@@ -565,6 +565,10 @@ void PORT_DlcEstablishCnf (tRFC_MCB *p_mcb, UINT8 dlci, UINT16 mtu, UINT16 resul
+ **                  allocated before meaning that application already made open.
+ **
+ *******************************************************************************/
++/* Last RPN param mask the peer sent; read via bta_jv so the app can tell which of
++   baud/data/stop/parity actually changed this negotiation. */
++UINT16 rfc_peer_neg_mask = 0;
++
+ void PORT_PortNegInd (tRFC_MCB *p_mcb, UINT8 dlci, tPORT_STATE *p_pars,
+                       UINT16 param_mask)
+ {
+@@ -584,6 +588,11 @@ void PORT_PortNegInd (tRFC_MCB *p_mcb, UINT8 dlci, tPORT_STATE *p_pars,
+ 
+     /* Check if the flow control is acceptable on local side */
+     p_port->peer_port_pars = *p_pars;
++    rfc_peer_neg_mask = param_mask;
++    /* Notify the app that the peer negotiated new port params (baud/format). */
++    if (p_port->p_callback && (p_port->ev_mask & PORT_EV_PORT_PAR_CHG)) {
++        (p_port->p_callback)(PORT_EV_PORT_PAR_CHG, p_port->inx);
++    }
+     RFCOMM_PortNegRsp (p_mcb, dlci, p_pars, param_mask);
+ }
+ 
+diff --git a/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c b/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c
+index 8d8fe3c..3ca21c4 100644
+--- a/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c
++++ b/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c
+@@ -883,10 +883,10 @@ void rfc_set_port_state(tPORT_STATE *port_pars, MX_FRAME *p_frame)
+     if (p_frame->u.rpn.param_mask & RFCOMM_RPN_PM_STOP_BITS) {
+         port_pars->stop_bits   = p_frame->u.rpn.stop_bits;
+     }
+-    if (p_frame->u.rpn.param_mask & RFCOMM_RPN_PM_PARITY) {
++    /* Linux raises only PM_PARITY for both enable and odd/even changes, packing the
++       type into the same value octet; treat either parity bit as covering both. */
++    if (p_frame->u.rpn.param_mask & (RFCOMM_RPN_PM_PARITY | RFCOMM_RPN_PM_PARITY_TYPE)) {
+         port_pars->parity      = p_frame->u.rpn.parity;
+-    }
+-    if (p_frame->u.rpn.param_mask & RFCOMM_RPN_PM_PARITY_TYPE) {
+         port_pars->parity_type = p_frame->u.rpn.parity_type;
+     }
+     if (p_frame->u.rpn.param_mask & (RFCOMM_RPN_PM_XONXOFF_ON_INPUT |
