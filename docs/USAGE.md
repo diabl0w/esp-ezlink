@@ -56,6 +56,11 @@ AT+DTR=<dtr>,<rts>      0 or 1 each, 1 = asserted; ends with a newline
   through unchanged.
 - A repeated MSC frame doesn't undo `AT+DTR`; a changed one does.
 
+A serial **break** arrives in MSC frames too: a frame with a break length holds the
+target's RX low for that long (up to 3 s), and one without it ends the break early.
+Bytes sent during a break wait until it's over. Linux's `rfcomm` has no way to send
+one, so from Linux use WiFi.
+
 To hold a port open *without* resetting the target on every open:
 
 ```sh
@@ -119,12 +124,14 @@ s.bytesize = serial.EIGHTBITS
 
 s.dtr = True                # reset pin LOW on typical ESP auto-reset wiring
 s.rts = True
+s.send_break(0.25)          # hold the target's RX low; or s.break_condition = True/False
 s.reset_input_buffer()      # purge the bridge's rx buffer
 ```
 
 - Each assignment goes over the wire as an RFC 2217 control frame:
   `IAC SB 44 <cmd> <payload> IAC SE`. Baud is cmd 01 with 4 bytes big-endian
-  (115200 = `00 01 C2 00`); parity/stop bits are cmds 03/04; DTR/RTS is cmd 05.
+  (115200 = `00 01 C2 00`); parity/stop bits are cmds 03/04; DTR/RTS and
+  break are cmd 05.
 - The bridge acknowledges each frame with the same shape, cmd+100.
 - Same idea as the Bluetooth side, where a termios change becomes an RPN frame
   — here the "termios" is the pyserial object's properties.

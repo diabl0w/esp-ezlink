@@ -33,7 +33,7 @@ Makefile based on [makeEspArduino](https://github.com/plerup/makeEspArduino).
 Requires the **patched Bluetooth stack** (in `bt-patch/`):
 
 ```sh
-./bt-patch/rebuild.sh patched
+./bt-patch/rebuild.sh patch
 make
 make UPLOAD_PORT=/dev/ttyUSB0 upload
 ```

@@ -1,17 +1,17 @@
 diff --git a/components/bt/host/bluedroid/api/include/api/esp_spp_api.h b/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
-index f8a9c52..690060f 100644
+index f8a9c52..a79157c 100644
 --- a/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
 +++ b/components/bt/host/bluedroid/api/include/api/esp_spp_api.h
 @@ -120,6 +120,8 @@ typedef enum {
      ESP_SPP_SRV_STOP_EVT                = 35,               /*!< When SPP server stopped, the event comes */
      ESP_SPP_VFS_REGISTER_EVT            = 36,               /*!< When SPP VFS register, the event comes */
      ESP_SPP_VFS_UNREGISTER_EVT          = 37,               /*!< When SPP VFS unregister, the event comes */
-+    ESP_SPP_MODEM_STATUS_EVT            = 38,               /*!< When the peer's modem lines (DTR/RTS/DCD) change, only for ESP_SPP_MODE_CB */
++    ESP_SPP_MODEM_STATUS_EVT            = 38,               /*!< When the peer's modem lines (DTR/RTS/DCD) change or it sends a break, only for ESP_SPP_MODE_CB */
 +    ESP_SPP_PORT_NEG_EVT                = 39,               /*!< When the peer negotiates port params (RPN: baud/format), only for ESP_SPP_MODE_CB */
  } esp_spp_cb_event_t;
  
  /**
-@@ -259,6 +261,32 @@ typedef union {
+@@ -259,6 +261,33 @@ typedef union {
      struct spp_vfs_unregister_evt_param {
          esp_spp_status_t    status;         /*!< status */
      } vfs_unregister;                       /*!< SPP callback param of ESP_SPP_VFS_UNREGISTER_EVT */
@@ -26,6 +26,7 @@ index f8a9c52..690060f 100644
 +        bool                dtr;            /*!< Peer DTR/DSR asserted */
 +        bool                rts;            /*!< Peer RTS/CTS asserted */
 +        bool                dcd;            /*!< Peer DCD asserted */
++        uint8_t             break_length;   /*!< Break to send, in units of 200 ms; 0 = none, or end the current one */
 +    } modem_status;                         /*!< SPP callback param of ESP_SPP_MODEM_STATUS_EVT */
 +
 +    /**
@@ -45,7 +46,7 @@ index f8a9c52..690060f 100644
  
  /**
 diff --git a/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h b/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
-index 20c533a..8661e28 100644
+index 20c533a..0c322dc 100644
 --- a/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
 +++ b/components/bt/host/bluedroid/bta/include/bta/bta_jv_api.h
 @@ -162,9 +162,11 @@ typedef UINT8 tBTA_JV_CONN_STATE;
@@ -61,7 +62,7 @@ index 20c533a..8661e28 100644
  
  typedef UINT16 tBTA_JV_EVT;
  
-@@ -334,6 +336,25 @@ typedef struct {
+@@ -334,6 +336,26 @@ typedef struct {
      BOOLEAN         cong;       /* TRUE, congested. FALSE, uncongested */
  } tBTA_JV_RFCOMM_CONG;
  
@@ -70,6 +71,7 @@ index 20c533a..8661e28 100644
 +    tBTA_JV_STATUS  status;     /* Whether the operation succeeded or failed. */
 +    UINT32          handle;     /* The connection handle */
 +    UINT8           signal;     /* Control-signal bits: PORT_DTRDSR_ON/CTSRTS_ON/DCD_ON */
++    UINT8           break_length; /* in units of 200 ms, 0 = none, or end the current one */
 +} tBTA_JV_RFCOMM_MODEM_STATUS;
 +
 +/* data associated with BTA_JV_RFCOMM_PORT_NEG_EVT */
@@ -87,7 +89,7 @@ index 20c533a..8661e28 100644
  /* data associated with BTA_JV_RFCOMM_READ_EVT */
  typedef struct {
      tBTA_JV_STATUS  status;     /* Whether the operation succeeded or failed. */
-@@ -421,6 +442,8 @@ typedef union {
+@@ -421,6 +443,8 @@ typedef union {
      tBTA_JV_RFCOMM_CONG     rfc_cong;       /* BTA_JV_RFCOMM_CONG_EVT */
      tBTA_JV_RFCOMM_READ     rfc_read;       /* BTA_JV_RFCOMM_READ_EVT */
      tBTA_JV_RFCOMM_WRITE    rfc_write;      /* BTA_JV_RFCOMM_WRITE_EVT */
@@ -97,19 +99,20 @@ index 20c533a..8661e28 100644
      tBTA_JV_DATA_IND        data_ind;       /* BTA_JV_L2CAP_DATA_IND_EVT
                                                 BTA_JV_RFCOMM_DATA_IND_EVT */
 diff --git a/components/bt/host/bluedroid/bta/jv/bta_jv_act.c b/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
-index 492c220..d97b86d 100644
+index 492c220..5f80ec1 100644
 --- a/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
 +++ b/components/bt/host/bluedroid/bta/jv/bta_jv_act.c
-@@ -1800,6 +1800,31 @@ static void bta_jv_port_event_cl_cback(UINT32 code, UINT16 port_handle)
+@@ -1800,6 +1800,32 @@ static void bta_jv_port_event_cl_cback(UINT32 code, UINT16 port_handle)
          p_cb->p_cback(BTA_JV_RFCOMM_CONG_EVT, &evt_data, p_pcb->user_data);
      }
  
-+    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD)) {
++    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD | PORT_EV_BREAK)) {
 +        UINT8 signal = 0;
 +        PORT_GetModemStatus(port_handle, &signal);
 +        evt_data.rfc_modem_status.handle = p_pcb->handle;
 +        evt_data.rfc_modem_status.status = BTA_JV_SUCCESS;
 +        evt_data.rfc_modem_status.signal = signal;
++        evt_data.rfc_modem_status.break_length = PORT_GetPeerBreak(port_handle);
 +        p_cb->p_cback(BTA_JV_RFCOMM_MODEM_STATUS_EVT, &evt_data, p_pcb->user_data);
 +    }
 +
@@ -132,16 +135,17 @@ index 492c220..d97b86d 100644
      if (code & PORT_EV_TXEMPTY) {
          bta_jv_pm_conn_idle(p_pcb->p_pm_cb);
      }
-@@ -2135,6 +2160,31 @@ static void bta_jv_port_event_sr_cback(UINT32 code, UINT16 port_handle)
+@@ -2135,6 +2161,32 @@ static void bta_jv_port_event_sr_cback(UINT32 code, UINT16 port_handle)
          p_cb->p_cback(BTA_JV_RFCOMM_CONG_EVT, &evt_data, user_data);
      }
  
-+    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD)) {
++    if (code & (PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD | PORT_EV_BREAK)) {
 +        UINT8 signal = 0;
 +        PORT_GetModemStatus(port_handle, &signal);
 +        evt_data.rfc_modem_status.handle = p_pcb->handle;
 +        evt_data.rfc_modem_status.status = BTA_JV_SUCCESS;
 +        evt_data.rfc_modem_status.signal = signal;
++        evt_data.rfc_modem_status.break_length = PORT_GetPeerBreak(port_handle);
 +        p_cb->p_cback(BTA_JV_RFCOMM_MODEM_STATUS_EVT, &evt_data, user_data);
 +    }
 +
@@ -165,7 +169,7 @@ index 492c220..d97b86d 100644
          bta_jv_pm_conn_idle(p_pcb->p_pm_cb);
      }
 diff --git a/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h b/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
-index d6cd785..5f38696 100644
+index d6cd785..e4707b2 100644
 --- a/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
 +++ b/components/bt/host/bluedroid/bta/jv/include/bta_jv_int.h
 @@ -79,7 +79,7 @@ enum {
@@ -173,15 +177,15 @@ index d6cd785..5f38696 100644
  
  #ifndef BTA_JV_RFC_EV_MASK
 -#define BTA_JV_RFC_EV_MASK (PORT_EV_RXCHAR | PORT_EV_TXEMPTY | PORT_EV_FC | PORT_EV_FCS)
-+#define BTA_JV_RFC_EV_MASK (PORT_EV_RXCHAR | PORT_EV_TXEMPTY | PORT_EV_FC | PORT_EV_FCS | PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD | PORT_EV_PORT_PAR_CHG)
++#define BTA_JV_RFC_EV_MASK (PORT_EV_RXCHAR | PORT_EV_TXEMPTY | PORT_EV_FC | PORT_EV_FCS | PORT_EV_DSR | PORT_EV_CTS | PORT_EV_RLSD | PORT_EV_BREAK | PORT_EV_PORT_PAR_CHG)
  #endif
  
  /* data type for BTA_JV_API_ENABLE_EVT */
 diff --git a/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c b/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
-index 3426688..8656010 100644
+index 3426688..93b31c9 100644
 --- a/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
 +++ b/components/bt/host/bluedroid/btc/profile/std/spp/btc_spp.c
-@@ -1288,6 +1288,30 @@ void btc_spp_cb_handler(btc_msg_t *msg)
+@@ -1288,6 +1288,31 @@ void btc_spp_cb_handler(btc_msg_t *msg)
              osi_mutex_unlock(&spp_local_param.spp_slot_mutex);
          }
          break;
@@ -193,6 +197,7 @@ index 3426688..8656010 100644
 +            param.modem_status.dtr = (p_data->rfc_modem_status.signal & PORT_DTRDSR_ON) ? true : false;
 +            param.modem_status.rts = (p_data->rfc_modem_status.signal & PORT_CTSRTS_ON) ? true : false;
 +            param.modem_status.dcd = (p_data->rfc_modem_status.signal & PORT_DCD_ON) ? true : false;
++            param.modem_status.break_length = p_data->rfc_modem_status.break_length;
 +            btc_spp_cb_to_app(ESP_SPP_MODEM_STATUS_EVT, &param);
 +        }
 +        break;
@@ -213,7 +218,7 @@ index 3426688..8656010 100644
          do {
              BT_HDR *p_buf;
 diff --git a/components/bt/host/bluedroid/stack/include/stack/port_api.h b/components/bt/host/bluedroid/stack/include/stack/port_api.h
-index 599cfaa..1d0f655 100644
+index 599cfaa..ace6a6e 100644
 --- a/components/bt/host/bluedroid/stack/include/stack/port_api.h
 +++ b/components/bt/host/bluedroid/stack/include/stack/port_api.h
 @@ -147,6 +147,7 @@ typedef struct {
@@ -224,19 +229,20 @@ index 599cfaa..1d0f655 100644
  
  /*
  ** To register for events application should provide bitmask with
-@@ -388,6 +389,7 @@ extern int PORT_GetRxQueueCnt (UINT16 handle, UINT16 *p_rx_queue_count);
+@@ -388,6 +389,8 @@ extern int PORT_GetRxQueueCnt (UINT16 handle, UINT16 *p_rx_queue_count);
  **
  *******************************************************************************/
  extern int PORT_GetState (UINT16 handle, tPORT_STATE *p_settings);
 +extern int PORT_GetPeerState (UINT16 handle, tPORT_STATE *p_settings);
++extern UINT8 PORT_GetPeerBreak (UINT16 handle);
  
  
  /*******************************************************************************
 diff --git a/components/bt/host/bluedroid/stack/rfcomm/port_api.c b/components/bt/host/bluedroid/stack/rfcomm/port_api.c
-index a6b5920..49b28ec 100644
+index a6b5920..0491b8f 100644
 --- a/components/bt/host/bluedroid/stack/rfcomm/port_api.c
 +++ b/components/bt/host/bluedroid/stack/rfcomm/port_api.c
-@@ -672,6 +672,27 @@ int PORT_GetState (UINT16 handle, tPORT_STATE *p_settings)
+@@ -672,6 +672,40 @@ int PORT_GetState (UINT16 handle, tPORT_STATE *p_settings)
      return (PORT_SUCCESS);
  }
  
@@ -261,11 +267,24 @@ index a6b5920..49b28ec 100644
 +    return (PORT_SUCCESS);
 +}
 +
++/*******************************************************************************
++** Function         PORT_GetPeerBreak
++** Description      Break length in the peer's last MSC, in units of 200 ms.
++**                  0 = no break.
++*******************************************************************************/
++UINT8 PORT_GetPeerBreak (UINT16 handle)
++{
++    if ((handle == 0) || (handle > MAX_RFC_PORTS) || !rfc_cb.port.port[handle - 1].in_use) {
++        return 0;
++    }
++    return rfc_cb.port.port[handle - 1].peer_ctrl.break_signal;
++}
++
  
  /*******************************************************************************
  **
 diff --git a/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c b/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
-index c925ed9..3fc4551 100644
+index c925ed9..a3c2374 100644
 --- a/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
 +++ b/components/bt/host/bluedroid/stack/rfcomm/port_rfc.c
 @@ -565,6 +565,10 @@ void PORT_DlcEstablishCnf (tRFC_MCB *p_mcb, UINT8 dlci, UINT16 mtu, UINT16 resul
@@ -290,6 +309,33 @@ index c925ed9..3fc4551 100644
 +    }
      RFCOMM_PortNegRsp (p_mcb, dlci, p_pars, param_mask);
  }
+ 
+@@ -637,7 +646,7 @@ void PORT_ControlInd (tRFC_MCB *p_mcb, UINT8 dlci, tPORT_CTRL *p_pars)
+ {
+     tPORT  *p_port = port_find_mcb_dlci_port (p_mcb, dlci);
+     UINT32 event;
+-    UINT8  old_signals;
++    UINT8  old_signals, old_break;
+ 
+     RFCOMM_TRACE_EVENT ("PORT_ControlInd");
+ 
+@@ -646,6 +655,7 @@ void PORT_ControlInd (tRFC_MCB *p_mcb, UINT8 dlci, tPORT_CTRL *p_pars)
+     }
+ 
+     old_signals = p_port->peer_ctrl.modem_signal;
++    old_break = p_port->peer_ctrl.break_signal;
+ 
+     event = port_get_signal_changes (p_port, old_signals, p_pars->modem_signal);
+ 
+@@ -666,7 +676,8 @@ void PORT_ControlInd (tRFC_MCB *p_mcb, UINT8 dlci, tPORT_CTRL *p_pars)
+ 
+     p_port->port_ctrl |= (PORT_CTRL_IND_RECEIVED | PORT_CTRL_IND_RESPONDED);
+ 
+-    if (p_pars->break_signal) {
++    /* An MSC without a break ends the one before it: tell the app about that too */
++    if (p_pars->break_signal || old_break) {
+         event |= (PORT_EV_BREAK & p_port->ev_mask);
+     }
  
 diff --git a/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c b/components/bt/host/bluedroid/stack/rfcomm/rfc_port_fsm.c
 index 8d8fe3c..3ca21c4 100644

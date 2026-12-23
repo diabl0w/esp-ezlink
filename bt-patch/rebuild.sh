@@ -97,7 +97,7 @@ build_patched() {   # produce + install the patched pair for the current sdk
   )
   local BTINC=(); for d in "${BTDIRS[@]}"; do BTINC+=("-I$BT/$d"); done
 
-  local OBJDIR; OBJDIR="$(mktemp -d)"; trap 'rm -rf "$OBJDIR"' EXIT
+  OBJDIR="$(mktemp -d)"; trap 'rm -rf "$OBJDIR"' EXIT
   local OBJECTS=( host/bluedroid/btc/profile/std/spp/btc_spp.c
                   host/bluedroid/bta/jv/bta_jv_act.c
                   host/bluedroid/stack/rfcomm/port_rfc.c

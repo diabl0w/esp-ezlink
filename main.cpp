@@ -43,6 +43,7 @@ void loop() {
   webLoop();
   sppLoop();
   rfcLoop();
+  targetLoop();
   sessionPump();
   heartbeat();
 }

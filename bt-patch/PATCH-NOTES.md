@@ -16,6 +16,13 @@ Drives auto-reset (DTR toggle → target reset GPIO).
   `PORT_EV_DSR`/`PORT_EV_CTS`); `bta_jv_act.c` reads the modem lines and forwards.
 - `btc/profile/std/spp/btc_spp.c` — emits `ESP_SPP_MODEM_STATUS_EVT` to the app.
 
+The event also carries the MSC's break length (`break_length`, in units of 200 ms):
+
+- `stack/rfcomm/port_rfc.c` — `PORT_ControlInd` raises `PORT_EV_BREAK` for a break,
+  and also for the first MSC without one, since that ends it.
+- `stack/rfcomm/port_api.c` — `PORT_GetPeerBreak()` returns the length.
+- `bta/jv/…` — `PORT_EV_BREAK` is in `BTA_JV_RFC_EV_MASK` and handled like a line change.
+
 ### 2. Port params event (RPN) — IMPLEMENTED → `ESP_SPP_PORT_NEG_EVT`
 Drives live baud + framing (data bits / stop bits / parity) tracking on host
 `stty`/termios changes. The event carries the RPN `param_mask` so the app applies

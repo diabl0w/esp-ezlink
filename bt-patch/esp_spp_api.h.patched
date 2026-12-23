@@ -120,7 +120,7 @@ typedef enum {
     ESP_SPP_SRV_STOP_EVT                = 35,               /*!< When SPP server stopped, the event comes */
     ESP_SPP_VFS_REGISTER_EVT            = 36,               /*!< When SPP VFS register, the event comes */
     ESP_SPP_VFS_UNREGISTER_EVT          = 37,               /*!< When SPP VFS unregister, the event comes */
-    ESP_SPP_MODEM_STATUS_EVT            = 38,               /*!< When the peer's modem lines (DTR/RTS/DCD) change, only for ESP_SPP_MODE_CB */
+    ESP_SPP_MODEM_STATUS_EVT            = 38,               /*!< When the peer's modem lines (DTR/RTS/DCD) change or it sends a break, only for ESP_SPP_MODE_CB */
     ESP_SPP_PORT_NEG_EVT                = 39,               /*!< When the peer negotiates port params (RPN: baud/format), only for ESP_SPP_MODE_CB */
 } esp_spp_cb_event_t;
 
@@ -272,6 +272,7 @@ typedef union {
         bool                dtr;            /*!< Peer DTR/DSR asserted */
         bool                rts;            /*!< Peer RTS/CTS asserted */
         bool                dcd;            /*!< Peer DCD asserted */
+        uint8_t             break_length;   /*!< Break to send, in units of 200 ms; 0 = none, or end the current one */
     } modem_status;                         /*!< SPP callback param of ESP_SPP_MODEM_STATUS_EVT */
 
     /**

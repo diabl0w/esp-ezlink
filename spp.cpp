@@ -4,7 +4,7 @@
  * The patch adds two native callbacks this file relies on (undefined otherwise,
  * so it won't compile against stock libbt.a -- the intended guard):
  *   ESP_SPP_PORT_NEG_EVT      RPN from the peer: baud + framing + param mask
- *   ESP_SPP_MODEM_STATUS_EVT  MSC from the peer: DTR/RTS/DCD line states
+ *   ESP_SPP_MODEM_STATUS_EVT  MSC from the peer: DTR/RTS/DCD line states, break
  *
  * Hosts that can't send those (Android) use the in-band commands in atcmd.h.
  *
@@ -109,6 +109,12 @@ static const AtSink AT = {
  * reasons (flow control); only a change may override what AT+DTR has set. */
 static bool s_mscDtr = false, s_mscRts = false;
 
+/* Breaks go to the loop, to be done between the right two bytes: `at` is the number
+ * of bytes received before it, ms its length (0 = end the current one). */
+struct Break { uint32_t at, ms; };
+static QueueHandle_t     s_breaks  = nullptr;
+static volatile uint32_t s_rxBytes = 0;        // received; the loop counts what it reads
+
 /* ---- SPP events (run in the Bluedroid task, not the Arduino loop) -------- */
 static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
   switch (event) {
@@ -120,6 +126,7 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
       }
       s_handle = param->srv_open.handle;
       s_newClient = true;
+      xQueueReset(s_breaks);
       s_mscDtr = s_mscRts = false;
       s_rpnBits = 8; s_rpnParity = Parity::None; s_rpnStop = Stop::One;
       const uint8_t *a = param->srv_open.rem_bda;
@@ -127,6 +134,9 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
            a[0], a[1], a[2], a[3], a[4], a[5], (unsigned)s_handle);
       break;
     }
+    case ESP_SPP_DATA_IND_EVT:
+      s_rxBytes = s_rxBytes + param->data_ind.len;
+      break;
     case ESP_SPP_CLOSE_EVT:
       if (param->close.handle == s_handle) {       // refused clients close too --
         s_handle = 0;                              // only the owner tears down
@@ -141,6 +151,8 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
           s_mscDtr = dtr; s_mscRts = rts;
           targetSetLines(dtr, rts);
         }
+        const Break b = { s_rxBytes, param->modem_status.break_length * 200u };
+        xQueueSend(s_breaks, &b, 0);
       }
       break;
     case ESP_SPP_PORT_NEG_EVT:                     // native RPN event (patched stack)
@@ -160,6 +172,7 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
 void sppBegin() {
   LOGT("bt", "heap before begin: free=%u largest=%u",
        (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  s_breaks = xQueueCreate(16, sizeof(Break));
   SerialBT.register_callback(sppCallback);
   if (!SerialBT.begin(cfg.btName)) {
     LOGT("bt", "SerialBT.begin('%s') FAILED -- no SPP, no advertising (heap: free=%u largest=%u)",
@@ -174,10 +187,22 @@ void sppBegin() {
 void sppLoop() {
   if (s_kickHandle) { esp_spp_disconnect(s_kickHandle); s_kickHandle = 0; }
   if (s_newClient)  { s_newClient = false; atReset(); }
+  static uint32_t read = 0;
+  const bool ours = sessionOwnedBy(&BT);
+  Break b;
+  const bool brk = ours && xQueuePeek(s_breaks, &b, 0);
   uint8_t in[256];
   size_t  n = 0;
-  while (n < sizeof in && SerialBT.available()) in[n++] = (uint8_t)SerialBT.read();
-  if (!sessionOwnedBy(&BT)) return;                // not ours -> discard
+  while (n < sizeof in && !(brk && (int32_t)(b.at - read) <= 0) && SerialBT.available()) {
+    in[n++] = (uint8_t)SerialBT.read();
+    read++;
+  }
+  if (!ours) return;                               // discard
   if (n) atFeed(AT, in, n, millis());
   else   atPoll(AT, millis());
+  /* n == 0: nothing left to read, so the count is off (bytes were dropped) */
+  if (brk && ((int32_t)(b.at - read) <= 0 || n == 0)) {
+    xQueueReceive(s_breaks, &b, 0);
+    targetBreak(b.ms);
+  }
 }

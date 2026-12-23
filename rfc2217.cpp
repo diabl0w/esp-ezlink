@@ -2,7 +2,7 @@
  *
  * SET_BAUDRATE / SET_DATASIZE / SET_PARITY / SET_STOPSIZE configure the target
  * UART (all echoed back per the RFC, which pyserial waits for); SET_CONTROL
- * drives DTR/RTS; PURGE flushes; data bytes bridge with IAC escaping both ways.
+ * drives DTR/RTS and break; PURGE flushes; data bytes bridge with IAC escaping both ways.
  * A second TCP client, or any client while BT owns the target, is refused
  * immediately instead of sitting in the accept backlog. */
 #include "rfc2217.h"
@@ -35,6 +35,9 @@
 #define CPC_PURGE_DATA         12
 #define CPC_SERVER_OFFSET      100
 /* SET_CONTROL values we act on */
+#define CTL_BREAK_ASK 4
+#define CTL_BREAK_ON  5
+#define CTL_BREAK_OFF 6
 #define CTL_DTR_ON  8
 #define CTL_DTR_OFF 9
 #define CTL_RTS_ON  11
@@ -107,7 +110,7 @@ static void handleNeg(uint8_t cmd, uint8_t opt) {
 static void handleComPort() {
   if (tnSubLen < 2 || tnSub[0] != OPT_COM_PORT) return;
   const uint8_t cmd = tnSub[1];
-  const uint8_t val = tnSubLen >= 3 ? tnSub[2] : 0;
+  uint8_t val = tnSubLen >= 3 ? tnSub[2] : 0;
   switch (cmd) {
     case CPC_SET_BAUDRATE:
       if (tnSubLen >= 6) {
@@ -145,6 +148,9 @@ static void handleComPort() {
         if (val == CTL_DTR_OFF) targetSetLine(Line::DTR, false);
         if (val == CTL_RTS_ON)  targetSetLine(Line::RTS, true);
         if (val == CTL_RTS_OFF) targetSetLine(Line::RTS, false);
+        if (val == CTL_BREAK_ON)  targetBreak(BREAK_HOLD);
+        if (val == CTL_BREAK_OFF) targetBreak(0);
+        if (val == CTL_BREAK_ASK) val = targetInBreak() ? CTL_BREAK_ON : CTL_BREAK_OFF;
         sendComResp(CPC_SET_CONTROL + CPC_SERVER_OFFSET, &val, 1);
       }
       break;
