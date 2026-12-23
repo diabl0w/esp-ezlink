@@ -15,7 +15,8 @@ Requires original ESP32 (BT Classic), not -C/-S derivatives (BLE).
 | `config.*`  | pins, polarity flags, constants, NVS settings, `LOGT()` |
 | `target.*`  | UART2 + mirrored DTR/RTS; baud/framing/purge; single pin-write path |
 | `session.*` | ownership (first-wins), byte accounting, the target→client pump |
-| `spp.*`     | Bluetooth SPP transport; RPN + MSC events; AT+UART fallback |
+| `spp.*`     | Bluetooth SPP transport; RPN + MSC events |
+| `atcmd.*`   | in-band `AT+UART` / `AT+DTR` for hosts without RPN + MSC |
 | `rfc2217.*` | Telnet COM-Port-Control transport |
 | `web.*`     | WiFi (STA, AP fallback) + `/` config form + `/status` JSON |
 

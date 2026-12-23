@@ -1,6 +1,7 @@
 #include "target.h"
 #include "config.h"
 #include "driver/uart.h"
+#include "soc/gpio_struct.h"
 
 #define TARGET_UART_NUM UART_NUM_2   // Serial2
 
@@ -10,18 +11,25 @@ static Parity   s_parity = Parity::None;
 static Stop     s_stop   = Stop::One;
 static bool     s_line[2] = { false, false };   // semantic asserted-state [DTR, RTS]
 
-/* The single place a control line touches a pin */
-static void driveLine(Line l, bool asserted) {
-  const bool activeLow = (l == Line::DTR) ? DTR_ACTIVE_LOW : RTS_ACTIVE_LOW;
-  const int  pin       = (l == Line::DTR) ? PIN_DTR_MIRROR : PIN_RTS_MIRROR;
-  digitalWrite(pin, (asserted != activeLow) ? HIGH : LOW);
+static_assert(PIN_DTR_MIRROR < 32 && PIN_RTS_MIRROR < 32, "driveLines() writes GPIO.out");
+static portMUX_TYPE s_lineMux = portMUX_INITIALIZER_UNLOCKED;
+
+/* The single place a control line touches a pin. One register write moves both,
+ * so an ESP target's reset circuit never sees a state between the old and new. */
+static void driveLines() {
+  const uint32_t dtr = 1u << PIN_DTR_MIRROR, rts = 1u << PIN_RTS_MIRROR;
+  portENTER_CRITICAL(&s_lineMux);
+  const uint32_t high = (s_line[0] != (bool)DTR_ACTIVE_LOW ? dtr : 0) |
+                        (s_line[1] != (bool)RTS_ACTIVE_LOW ? rts : 0);
+  GPIO.out = (GPIO.out & ~(dtr | rts)) | high;
+  portEXIT_CRITICAL(&s_lineMux);
 }
 
 void targetInit() {
-  pinMode(PIN_DTR_MIRROR, OUTPUT);
+  driveLines();                  // park deasserted before the pins become outputs:
+  pinMode(PIN_DTR_MIRROR, OUTPUT);   // the reset cap must see no edge at boot
   pinMode(PIN_RTS_MIRROR, OUTPUT);
-  driveLine(Line::DTR, false);   // park deasserted before the UART comes up:
-  driveLine(Line::RTS, false);   // the reset cap must see no edge at boot
+  driveLines();
   TargetSerial.setRxBufferSize(1024);   // flashing bursts; must precede begin()
   TargetSerial.setTxBufferSize(1024);
   TargetSerial.begin(cfg.defBaud, SERIAL_8N1, PIN_TARGET_RX, PIN_TARGET_TX);
@@ -35,8 +43,7 @@ void targetInit() {
 void targetSessionDefaults() {
   targetSetBaud(cfg.defBaud);
   targetSetFraming(8, Parity::None, Stop::One);
-  targetSetLine(Line::DTR, false);
-  targetSetLine(Line::RTS, false);
+  targetSetLines(false, false);
   targetPurge(true, false);      // a new client never sees the target's stale chatter
 }
 
@@ -67,19 +74,33 @@ void targetSetFraming(uint8_t dataBits, Parity p, Stop s) {
   LOGT("uart", "framing -> %s", targetFramingStr());
 }
 
-void targetSetLine(Line l, bool asserted) {
-  bool &st = s_line[(uint8_t)l];
-  if (st == asserted) return;          // real edges only: no log spam, no re-writes
-  st = asserted;
-  driveLine(l, asserted);
+static void logLine(Line l) {
+  const bool asserted = s_line[(uint8_t)l];
   const bool activeLow = (l == Line::DTR) ? DTR_ACTIVE_LOW : RTS_ACTIVE_LOW;
   LOGT("uart", "%s %s (pin -> %s)", l == Line::DTR ? "DTR" : "RTS",
        asserted ? "asserted" : "clear", (asserted != activeLow) ? "HIGH" : "LOW");
 }
 
+void targetSetLines(bool dtr, bool rts) {
+  const bool dtrEdge = s_line[0] != dtr, rtsEdge = s_line[1] != rts;
+  if (!dtrEdge && !rtsEdge) return;    // real edges only: no log spam, no re-writes
+  s_line[0] = dtr;
+  s_line[1] = rts;
+  driveLines();                        // pins first: logging can block on Serial
+  if (dtrEdge) logLine(Line::DTR);
+  if (rtsEdge) logLine(Line::RTS);
+}
+
+void targetSetLine(Line l, bool asserted) {
+  targetSetLines(l == Line::DTR ? asserted : s_line[0],
+                 l == Line::RTS ? asserted : s_line[1]);
+}
+
+void targetDrain() { TargetSerial.flush(); }   // block until the TX FIFO drains
+
 void targetPurge(bool rx, bool tx) {
   if (rx) { uint8_t sink[64]; while (targetRead(sink, sizeof sink)) {} }
-  if (tx) TargetSerial.flush();        // block until the TX FIFO drains
+  if (tx) targetDrain();
 }
 
 size_t targetRead(uint8_t *buf, size_t maxLen) {

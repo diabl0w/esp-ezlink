@@ -40,6 +40,22 @@ Hayes AT command `AT+UART=115200,0,0` can be used when:
 - Your host doesn't properly support RPN frames
 - Rates above 230400 cannot be expressed in RPN at all
 
+DTR/RTS reach the bridge as RFCOMM **MSC** frames, which the kernel sends when a
+program changes the lines. Android apps can't send those, so there is a command
+for them too:
+
+```
+AT+DTR=<dtr>,<rts>      0 or 1 each, 1 = asserted; ends with a newline
+```
+
+- Both lines change at the same moment, so an ESP target can be put in its
+  bootloader with `AT+DTR=0,1`, `AT+DTR=1,0`, `AT+DTR=0,0`.
+- Commands take effect in order with the data around them: bytes sent earlier
+  leave the UART first.
+- The bridge swallows commands. Anything that isn't exactly a command passes
+  through unchanged.
+- A repeated MSC frame doesn't undo `AT+DTR`; a changed one does.
+
 To hold a port open *without* resetting the target on every open:
 
 ```sh

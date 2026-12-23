@@ -16,6 +16,8 @@ void     targetSessionDefaults();    // defBaud + 8N1 + lines deasserted + RX fl
 void     targetSetBaud(uint32_t baud);
 void     targetSetFraming(uint8_t dataBits, Parity p, Stop s);
 void     targetSetLine(Line l, bool asserted);      // logs + drives only real edges
+void     targetSetLines(bool dtr, bool rts);        // both pins change at the same instant
+void     targetDrain();              // block until every written byte is on the wire
 void     targetPurge(bool rx, bool tx);
 size_t   targetRead(uint8_t *buf, size_t maxLen);   // nonblocking chunk drain
 void     targetWrite(const uint8_t *buf, size_t len);

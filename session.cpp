@@ -29,8 +29,8 @@ void sessionRelease(const Transport *t) {
   if (s_owner == t) { s_owner = nullptr; was = true; }
   portEXIT_CRITICAL(&s_mux);
   if (was) {
-    targetSetLine(Line::DTR, false);   // nobody is driving the lines now -- park
-    targetSetLine(Line::RTS, false);   // them deasserted (a no-edge state for the cap)
+    targetSetLines(false, false);      // nobody is driving the lines now -- park
+                                       // them deasserted (a no-edge state for the cap)
     LOGT("ses", "%s released after %lus: %u B -> target, %u B -> client", t->name,
          (unsigned long)((millis() - s_startMs) / 1000), s_toTarget, s_toClient);
   }

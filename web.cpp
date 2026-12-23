@@ -75,7 +75,8 @@ static void handleRoot() {
   s += "</div><form method=POST action=/save>"
        "<p class=m>Baud + framing follow RPN (BT) or the COM-port options (RFC2217); "
        "BT clients without RPN can send <code>AT+UART=&lt;baud&gt;,&lt;stop&gt;,&lt;parity&gt;</code>. "
-       "Reset follows DTR.</p>"
+       "Reset follows DTR; BT clients that can't signal it can send "
+       "<code>AT+DTR=&lt;dtr&gt;,&lt;rts&gt;</code>.</p>"
        "<label>WiFi SSID (blank = setup AP)</label><input name=ssid value='";
   s += esc(cfg.ssid);
   s += "'><label>WiFi password</label><input name=pass type=password value='";

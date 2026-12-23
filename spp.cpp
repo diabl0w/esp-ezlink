@@ -6,13 +6,13 @@
  *   ESP_SPP_PORT_NEG_EVT      RPN from the peer: baud + framing + param mask
  *   ESP_SPP_MODEM_STATUS_EVT  MSC from the peer: DTR/RTS/DCD line states
  *
- * Hosts whose stacks never send RPN can use the in-band fallback
- * "AT+UART=<baud>,<stop>,<parity>\n" (stop 0=1,1=2; parity 0=N,1=O,2=E).
+ * Hosts that can't send those (Android) use the in-band commands in atcmd.h.
  *
  * Sessions are tracked by RFCOMM handle: a second client that connects while
  * one is active is refused and disconnected, and its close event can't tear
  * down the active session (events are matched against the owning handle). */
 #include "spp.h"
+#include "atcmd.h"
 #include "config.h"
 #include "target.h"
 #include "session.h"
@@ -20,7 +20,6 @@
 #include "esp_spp_api.h"
 #include "esp_bt_device.h"
 #include <string.h>
-#include <stdlib.h>
 
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
 #error "Bluetooth Classic not enabled. Use an ORIGINAL ESP32 with Bluedroid."
@@ -85,52 +84,30 @@ static void rpnApply(const esp_spp_cb_param_t *param) {
   }
 }
 
-/* ---- AT+UART in-band fallback (binary-safe, replay-on-divergence) -------- */
-static const char AT_PREFIX[] = "AT+UART=";
-#define AT_PLEN (sizeof(AT_PREFIX) - 1)
-static uint8_t s_at[48];       // raw held bytes: prefix, then args
-static uint8_t s_atLen = 0;
+/* ---- in-band commands (see atcmd.h) ------------------------------------- */
+static volatile bool s_newClient = false;      // loop resets the matcher, not the BT task
 
-static void atApply(char *args) {
-  char *s = args;
-  uint32_t baud = strtoul(s, &s, 10);
-  long stop = 0, par = 0;
-  if (*s == ',') stop = strtol(s + 1, &s, 10);
-  if (*s == ',') par  = strtol(s + 1, &s, 10);
-  if (baud) targetSetBaud(baud);
-  targetSetFraming(8, par == 1 ? Parity::Odd : par == 2 ? Parity::Even : Parity::None,
-                   stop == 1 ? Stop::Two : Stop::One);
-  LOGT("bt", "AT+UART applied: baud=%u stop=%ld parity=%ld", baud, stop, par);
-}
+static const AtSink AT = {
+  [](const uint8_t *buf, size_t len) {
+    targetWrite(buf, len);
+    sessionCountToTarget(len);
+  },
+  [](uint32_t baud, uint8_t stop, uint8_t parity) {
+    targetDrain();                             // earlier bytes leave at the old settings
+    targetSetBaud(baud);
+    targetSetFraming(8, parity == 1 ? Parity::Odd : parity == 2 ? Parity::Even : Parity::None,
+                     stop ? Stop::Two : Stop::One);
+    LOGT("bt", "AT+UART applied: baud=%u stop=%u parity=%u", baud, stop, parity);
+  },
+  [](bool dtr, bool rts) {
+    targetDrain();                             // ... and with the old line states
+    targetSetLines(dtr, rts);
+  },
+};
 
-/* Feed one byte; passthrough output is appended to out[] (caller sizes out to
- * chunk + sizeof(s_at), the worst case of one full replay per chunk). */
-static void atFeedByte(uint8_t c, uint8_t *out, size_t *outLen) {
-  for (;;) {
-    if (s_atLen < AT_PLEN) {                       // matching the prefix
-      if (c == (uint8_t)AT_PREFIX[s_atLen]) { s_at[s_atLen++] = c; return; }
-      if (s_atLen) {                               // diverged: replay, re-match c
-        memcpy(out + *outLen, s_at, s_atLen);
-        *outLen += s_atLen;
-        s_atLen = 0;
-        continue;                                  // c may itself start a match
-      }
-      out[(*outLen)++] = c;
-      return;
-    }
-    if (c == '\r' || c == '\n') {                  // full command line
-      s_at[s_atLen] = 0;
-      atApply((char *)s_at + AT_PLEN);
-      s_atLen = 0;
-      return;                                      // command + newline swallowed
-    }
-    if (s_atLen < sizeof(s_at) - 1) { s_at[s_atLen++] = c; return; }
-    memcpy(out + *outLen, s_at, s_atLen);          // absurd length: not a command
-    *outLen += s_atLen;
-    s_atLen = 0;
-    continue;
-  }
-}
+/* Last DTR/RTS the peer signalled natively. A stack resends MSC for its own
+ * reasons (flow control); only a change may override what AT+DTR has set. */
+static bool s_mscDtr = false, s_mscRts = false;
 
 /* ---- SPP events (run in the Bluedroid task, not the Arduino loop) -------- */
 static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
@@ -142,7 +119,8 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
         break;
       }
       s_handle = param->srv_open.handle;
-      s_atLen = 0;
+      s_newClient = true;
+      s_mscDtr = s_mscRts = false;
       s_rpnBits = 8; s_rpnParity = Parity::None; s_rpnStop = Stop::One;
       const uint8_t *a = param->srv_open.rem_bda;
       LOGT("bt", "client %02X:%02X:%02X:%02X:%02X:%02X connected (rfc=%u)",
@@ -158,8 +136,11 @@ static void sppCallback(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
       break;
     case ESP_SPP_MODEM_STATUS_EVT:                 // native MSC event (patched stack)
       if (param->modem_status.handle == s_handle) {
-        targetSetLine(Line::DTR, param->modem_status.dtr);
-        targetSetLine(Line::RTS, param->modem_status.rts);
+        const bool dtr = param->modem_status.dtr, rts = param->modem_status.rts;
+        if (dtr != s_mscDtr || rts != s_mscRts) {
+          s_mscDtr = dtr; s_mscRts = rts;
+          targetSetLines(dtr, rts);
+        }
       }
       break;
     case ESP_SPP_PORT_NEG_EVT:                     // native RPN event (patched stack)
@@ -192,14 +173,11 @@ void sppBegin() {
 
 void sppLoop() {
   if (s_kickHandle) { esp_spp_disconnect(s_kickHandle); s_kickHandle = 0; }
-  if (!SerialBT.available()) return;
+  if (s_newClient)  { s_newClient = false; atReset(); }
   uint8_t in[256];
   size_t  n = 0;
   while (n < sizeof in && SerialBT.available()) in[n++] = (uint8_t)SerialBT.read();
   if (!sessionOwnedBy(&BT)) return;                // not ours -> discard
-  uint8_t out[sizeof in + sizeof s_at];
-  size_t  outLen = 0;
-  for (size_t i = 0; i < n; i++) atFeedByte(in[i], out, &outLen);
-  targetWrite(out, outLen);
-  sessionCountToTarget(outLen);
+  if (n) atFeed(AT, in, n, millis());
+  else   atPoll(AT, millis());
 }
